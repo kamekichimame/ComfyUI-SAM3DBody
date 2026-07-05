@@ -7,21 +7,14 @@ Provides nodes for rendering and visualizing 3D mesh reconstructions.
 """
 
 import logging
-import sys
 import numpy as np
 import cv2
 import torch
-from pathlib import Path
 import folder_paths
 from .base import numpy_to_comfy_image
 from comfy_api.latest import io
 
 log = logging.getLogger("sam3dbody")
-
-# Add sam-3d-body to Python path if it exists
-_SAM3D_BODY_PATH = Path(__file__).parent.parent.parent.parent.parent.parent / "sam-3d-body"
-if _SAM3D_BODY_PATH.exists() and str(_SAM3D_BODY_PATH) not in sys.path:
-    sys.path.insert(0, str(_SAM3D_BODY_PATH))
 
 
 class SAM3DBodyVisualize(io.ComfyNode):
@@ -57,64 +50,61 @@ class SAM3DBodyVisualize(io.ComfyNode):
 
         log.info(f"Visualizing mesh with mode: {render_mode}")
 
-        try:
-            from .base import comfy_image_to_numpy
+        from .base import comfy_image_to_numpy
 
-            # Get original image
-            img_bgr = comfy_image_to_numpy(image)
+        img_bgr = comfy_image_to_numpy(image)
 
-            # Extract mesh components
-            vertices = mesh_data.get("vertices", None)
-            faces = mesh_data.get("faces", None)
-            camera = mesh_data.get("camera", None)
-            raw_output = mesh_data.get("raw_output", {})
+        vertices = mesh_data.get("vertices", None)
+        faces = mesh_data.get("faces", None)
+        raw_output = mesh_data.get("raw_output", {})
+        # visualize_sample_together expects a list of person output dicts,
+        # but process.py stores a single dict for single-person inference.
+        if isinstance(raw_output, dict):
+            raw_output = [raw_output]
 
-            if vertices is None or faces is None:
-                log.warning(f"No mesh data available for visualization")
-                return io.NodeOutput(image)
-
-            # Convert tensors to numpy if needed
-            if isinstance(vertices, torch.Tensor):
-                vertices = vertices.cpu().numpy()
-            if isinstance(faces, torch.Tensor):
-                faces = faces.cpu().numpy()
-
-            log.info(f"Rendering mesh with {len(vertices)} vertices, {len(faces)} faces")
-
-            # Try to use the original visualization tools
-            try:
-                from pathlib import Path
-                import sys
-                sam_3d_body_path = Path(__file__).parent.parent.parent.parent.parent.parent / "sam-3d-body"
-                if sam_3d_body_path.exists():
-                    sys.path.insert(0, str(sam_3d_body_path))
-                    from tools.vis_utils import visualize_sample_together
-
-                    rendered = visualize_sample_together(img_bgr, raw_output, faces)
-
-                    if render_mode == "mesh_only":
-                        # Return just the rendered mesh (would need separate rendering)
-                        result_img = rendered
-                    elif render_mode == "side_by_side":
-                        # Concatenate original and rendered side by side
-                        result_img = np.hstack([img_bgr, rendered])
-                    else:  # overlay
-                        result_img = rendered
-
-                    # Convert back to ComfyUI format
-                    result_comfy = numpy_to_comfy_image(result_img)
-                    log.info(f"Visualization complete")
-                    return io.NodeOutput(result_comfy)
-
-            except Exception as e:
-                log.warning(f"Could not use visualization tools: {e}")
-                log.info(f"Returning original image")
-                return io.NodeOutput(image)
-
-        except Exception as e:
-            log.error(f"Visualization failed: {str(e)}", exc_info=True)
-            # Return original image on error
+        if vertices is None or faces is None:
+            log.warning(f"No mesh data available for visualization")
             return io.NodeOutput(image)
+
+        if isinstance(vertices, torch.Tensor):
+            vertices = vertices.cpu().numpy()
+        if isinstance(faces, torch.Tensor):
+            faces = faces.cpu().numpy()
+
+        log.info(f"Rendering mesh with {len(vertices)} vertices, {len(faces)} faces")
+
+        from .sam_3d_body.visualization.renderer import Renderer
+        from .sam_3d_body.visualization.vis_utils import LIGHT_BLUE
+
+        all_depths = np.stack([tmp['pred_cam_t'] for tmp in raw_output], axis=0)[:, 2]
+        outputs_sorted = [raw_output[idx] for idx in np.argsort(-all_depths)]
+
+        all_pred_vertices = []
+        all_faces = []
+        for pid, person_output in enumerate(outputs_sorted):
+            all_pred_vertices.append(person_output["pred_vertices"] + person_output["pred_cam_t"])
+            all_faces.append(faces + len(person_output["pred_vertices"]) * pid)
+        all_pred_vertices = np.concatenate(all_pred_vertices, axis=0)
+        all_faces = np.concatenate(all_faces, axis=0)
+
+        fake_pred_cam_t = (np.max(all_pred_vertices[-2*18439:], axis=0) + np.min(all_pred_vertices[-2*18439:], axis=0)) / 2
+        all_pred_vertices = all_pred_vertices - fake_pred_cam_t
+
+        renderer = Renderer(focal_length=outputs_sorted[0]["focal_length"], faces=all_faces)
+
+        if render_mode == "mesh_only":
+            white_img = np.ones_like(img_bgr) * 255
+            result_img = renderer(all_pred_vertices, fake_pred_cam_t, white_img, mesh_base_color=LIGHT_BLUE, scene_bg_color=(1, 1, 1)) * 255
+        else:
+            img_mesh = renderer(all_pred_vertices, fake_pred_cam_t, img_bgr.copy(), mesh_base_color=LIGHT_BLUE, scene_bg_color=(1, 1, 1)) * 255
+            if render_mode == "side_by_side":
+                result_img = np.hstack([img_bgr, img_mesh])
+            else:  # overlay
+                result_img = img_mesh
+
+        result_comfy = numpy_to_comfy_image(result_img)
+        log.info(f"Visualization complete")
+        return io.NodeOutput(result_comfy)
 
 
 class SAM3DBodyExportMesh(io.ComfyNode):
