@@ -52,7 +52,7 @@ class LayerScale(nn.Module):
         self.weight = nn.Parameter(torch.ones(dim) * layer_scale_init_value)
 
     def forward(self, x):
-        w = self.weight.to(x.dtype)
+        w = ops.cast_to_input(self.weight, x)
         if self.data_format == "channels_first":
             if self.inplace:
                 return x.mul_(w.view(-1, 1, 1))
@@ -98,5 +98,5 @@ class LayerNorm2d(nn.Module):
         u = x.mean(1, keepdim=True)
         s = (x - u).pow(2).mean(1, keepdim=True)
         x = (x - u) / torch.sqrt(s + self.eps)
-        x = self.weight.to(x.dtype)[:, None, None] * x + self.bias.to(x.dtype)[:, None, None]
+        x = ops.cast_to_input(self.weight, x)[:, None, None] * x + ops.cast_to_input(self.bias, x)[:, None, None]
         return x

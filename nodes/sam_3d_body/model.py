@@ -542,9 +542,10 @@ class SAM3DBody(BaseModel):
 
         # Initial estimation for residual prediction.
         if init_estimate is None:
-            init_pose = self.init_pose.weight.expand(batch_size, -1).unsqueeze(dim=1)
+            _idx = torch.zeros(1, dtype=torch.long, device=image_embeddings.device)
+            init_pose = self.init_pose(_idx).expand(batch_size, -1).unsqueeze(dim=1)
             if hasattr(self, "init_camera"):
-                init_camera = self.init_camera.weight.expand(batch_size, -1).unsqueeze(
+                init_camera = self.init_camera(_idx).expand(batch_size, -1).unsqueeze(
                     dim=1
                 )
 
@@ -595,6 +596,8 @@ class SAM3DBody(BaseModel):
                     image_embeddings.shape[-2:]
                 )
 
+            image_augment = image_augment.to(device=image_embeddings.device)
+
             image_embeddings = self.ray_cond_emb(image_embeddings, batch["ray_cond"])
 
             prompt_embeddings, prompt_mask = self.prompt_encoder(
@@ -618,10 +621,11 @@ class SAM3DBody(BaseModel):
 
             if self.cfg.MODEL.DECODER.get("DO_HAND_DETECT_TOKENS", False):
                 hand_det_emb_start_idx = token_embeddings.shape[1]
+                _idx_hand = torch.arange(2, dtype=torch.long, device=image_embeddings.device)
                 token_embeddings = torch.cat(
                     [
                         token_embeddings,
-                        self.hand_box_embedding.weight[None, :, :].repeat(
+                        self.hand_box_embedding(_idx_hand)[None, :, :].repeat(
                             batch_size, 1, 1
                         ),
                     ],
@@ -639,10 +643,11 @@ class SAM3DBody(BaseModel):
 
             assert self.cfg.MODEL.DECODER.get("DO_KEYPOINT_TOKENS", False)
             kps_emb_start_idx = token_embeddings.shape[1]
+            _idx_kp = torch.arange(70, dtype=torch.long, device=image_embeddings.device)
             token_embeddings = torch.cat(
                 [
                     token_embeddings,
-                    self.keypoint_embedding.weight[None, :, :].repeat(batch_size, 1, 1),
+                    self.keypoint_embedding(_idx_kp)[None, :, :].repeat(batch_size, 1, 1),
                 ],
                 dim=1,
             )
@@ -655,10 +660,11 @@ class SAM3DBody(BaseModel):
             )
             if self.cfg.MODEL.DECODER.get("DO_KEYPOINT3D_TOKENS", False):
                 kps3d_emb_start_idx = token_embeddings.shape[1]
+                _idx_kp3d = torch.arange(70, dtype=torch.long, device=image_embeddings.device)
                 token_embeddings = torch.cat(
                     [
                         token_embeddings,
-                        self.keypoint3d_embedding.weight[None, :, :].repeat(
+                        self.keypoint3d_embedding(_idx_kp3d)[None, :, :].repeat(
                             batch_size, 1, 1
                         ),
                     ],
@@ -732,11 +738,12 @@ class SAM3DBody(BaseModel):
         batch_size = image_embeddings.shape[0]
 
         if init_estimate is None:
-            init_pose = self.init_pose_hand.weight.expand(batch_size, -1).unsqueeze(
+            _idx = torch.zeros(1, dtype=torch.long, device=image_embeddings.device)
+            init_pose = self.init_pose_hand(_idx).expand(batch_size, -1).unsqueeze(
                 dim=1
             )
             if hasattr(self, "init_camera_hand"):
-                init_camera = self.init_camera_hand.weight.expand(
+                init_camera = self.init_camera_hand(_idx).expand(
                     batch_size, -1
                 ).unsqueeze(dim=1)
 
@@ -781,6 +788,8 @@ class SAM3DBody(BaseModel):
                     image_embeddings.shape[-2:]
                 ).unsqueeze(0)
 
+            image_augment = image_augment.to(device=image_embeddings.device)
+
             image_embeddings = self.ray_cond_emb_hand(
                 image_embeddings, batch["ray_cond_hand"]
             )
@@ -806,10 +815,11 @@ class SAM3DBody(BaseModel):
 
             if self.cfg.MODEL.DECODER.get("DO_HAND_DETECT_TOKENS", False):
                 hand_det_emb_start_idx = token_embeddings.shape[1]
+                _idx_hand = torch.arange(2, dtype=torch.long, device=image_embeddings.device)
                 token_embeddings = torch.cat(
                     [
                         token_embeddings,
-                        self.hand_box_embedding.weight[None, :, :].repeat(
+                        self.hand_box_embedding(_idx_hand)[None, :, :].repeat(
                             batch_size, 1, 1
                         ),
                     ],
@@ -827,10 +837,11 @@ class SAM3DBody(BaseModel):
 
             assert self.cfg.MODEL.DECODER.get("DO_KEYPOINT_TOKENS", False)
             kps_emb_start_idx = token_embeddings.shape[1]
+            _idx_kp_hand = torch.arange(70, dtype=torch.long, device=image_embeddings.device)
             token_embeddings = torch.cat(
                 [
                     token_embeddings,
-                    self.keypoint_embedding_hand.weight[None, :, :].repeat(
+                    self.keypoint_embedding_hand(_idx_kp_hand)[None, :, :].repeat(
                         batch_size, 1, 1
                     ),
                 ],
@@ -846,10 +857,11 @@ class SAM3DBody(BaseModel):
 
             if self.cfg.MODEL.DECODER.get("DO_KEYPOINT3D_TOKENS", False):
                 kps3d_emb_start_idx = token_embeddings.shape[1]
+                _idx_kp3d_hand = torch.arange(70, dtype=torch.long, device=image_embeddings.device)
                 token_embeddings = torch.cat(
                     [
                         token_embeddings,
-                        self.keypoint3d_embedding_hand.weight[None, :, :].repeat(
+                        self.keypoint3d_embedding_hand(_idx_kp3d_hand)[None, :, :].repeat(
                             batch_size, 1, 1
                         ),
                     ],
@@ -1424,9 +1436,10 @@ class SAM3DBody(BaseModel):
         lowarm_joint_rotations = joint_rotations[:, lowarm_joint_idxs]
         ### Get zero-wrist pose
         wrist_twist_joint_idxs = torch.LongTensor([77, 41]).to(self.image_mean.device)
+        joint_rotation = ops.cast_to_input(self.head_pose.joint_rotation, lowarm_joint_rotations)
         wrist_zero_rot_pose = (
             lowarm_joint_rotations
-            @ self.head_pose.joint_rotation[wrist_twist_joint_idxs]
+            @ joint_rotation[wrist_twist_joint_idxs]
         )
         ### Get globals from left & right
         left_joint_global_rots = lhand_output["mhr_hand"]["joint_global_rots"]
@@ -1642,9 +1655,10 @@ class SAM3DBody(BaseModel):
 
         # Get zero-wrist pose
         wrist_twist_joint_idxs = torch.LongTensor([77, 41]).to(self.image_mean.device)
+        joint_rotation = ops.cast_to_input(self.head_pose.joint_rotation, lowarm_joint_rotations)
         wrist_zero_rot_pose = (
             lowarm_joint_rotations
-            @ self.head_pose.joint_rotation[wrist_twist_joint_idxs]
+            @ joint_rotation[wrist_twist_joint_idxs]
         )
 
         # Get globals from left & right

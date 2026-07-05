@@ -425,7 +425,7 @@ class ViT(nn.Module):
         x, (Hp, Wp) = self.patch_embed(x)
 
         if self.pos_embed is not None:
-            pos = self.pos_embed.to(x.dtype)
+            pos = ops.cast_to_input(self.pos_embed, x)
             x = x + pos[:, 1:] + pos[:, :1]
 
         if extra_embed is not None:

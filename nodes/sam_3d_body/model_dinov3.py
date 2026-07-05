@@ -107,7 +107,7 @@ class RMSNorm(nn.Module):
 
     def forward(self, x: Tensor) -> Tensor:
         output = self._norm(x.float()).type_as(x)
-        return output * self.weight.to(x.dtype)
+        return output * ops.cast_to_input(self.weight, x)
 
 
 # =============================================================================
@@ -125,7 +125,8 @@ class Dinov3LayerScale(nn.Module):
         nn.init.constant_(self.gamma, self.init_values)
 
     def forward(self, x: Tensor) -> Tensor:
-        return x.mul_(self.gamma.to(x.dtype)) if self.inplace else x * self.gamma.to(x.dtype)
+        gamma = ops.cast_to_input(self.gamma, x)
+        return x.mul_(gamma) if self.inplace else x * gamma
 
 
 # =============================================================================
@@ -279,18 +280,27 @@ class Dinov3PatchEmbed(nn.Module):
 # LinearKMaskedBias (from dinov3/layers/attention.py)
 # =============================================================================
 
-class LinearKMaskedBias(nn.Linear):
+class LinearKMaskedBias(ops.Linear):
     def __init__(self, *args, dtype=None, device=None, **kwargs):
-        # Pass dtype/device to nn.Linear for meta-device construction
         super().__init__(*args, dtype=dtype, device=device, **kwargs)
         o = self.out_features
         assert o % 3 == 0
         if self.bias is not None:
             self.register_buffer("bias_mask", torch.full_like(self.bias, fill_value=math.nan))
 
-    def forward(self, input: Tensor) -> Tensor:
-        masked_bias = self.bias * self.bias_mask.to(self.bias.dtype) if self.bias is not None else None
-        return F.linear(input, self.weight, masked_bias)
+    def _init_bias_mask(self):
+        if hasattr(self, "bias_mask") and self.bias_mask is not None and self.bias_mask.device.type != "meta":
+            o = self.out_features
+            self.bias_mask.fill_(1.0)
+            self.bias_mask[o // 3 : 2 * o // 3].fill_(0.0)
+
+    def forward_comfy_cast_weights(self, input):
+        weight, bias, offload_stream = ops.cast_bias_weight(self, input, offloadable=True)
+        if bias is not None and hasattr(self, "bias_mask") and self.bias_mask is not None:
+            bias = bias * ops.cast_to_input(self.bias_mask, input)
+        x = F.linear(input, weight, bias)
+        ops.uncast_bias_weight(self, weight, bias, offload_stream)
+        return x
 
 
 # =============================================================================
@@ -417,6 +427,8 @@ class SelfAttention(nn.Module):
         prefix = N - sin.shape[-2]
         assert prefix >= 0
         q_prefix = q[:, :, :prefix, :]
+        sin = ops.cast_to_input(sin, q)
+        cos = ops.cast_to_input(cos, q)
         q = rope_apply(q[:, :, prefix:, :], sin, cos)
         q = torch.cat((q_prefix, q), dim=-2)
         k_prefix = k[:, :, :prefix, :]
@@ -758,12 +770,12 @@ class DinoVisionTransformer(nn.Module):
         x = x.flatten(1, 2)
 
         if masks is not None:
-            x = torch.where(masks.unsqueeze(-1), self.mask_token.to(x.dtype).unsqueeze(0), x)
-            cls_token = self.cls_token.to(x.dtype)
+            x = torch.where(masks.unsqueeze(-1), ops.cast_to_input(self.mask_token, x).unsqueeze(0), x)
+            cls_token = ops.cast_to_input(self.cls_token, x)
         else:
-            cls_token = self.cls_token.to(x.dtype) + 0 * self.mask_token.to(x.dtype)
+            cls_token = ops.cast_to_input(self.cls_token, x) + 0 * ops.cast_to_input(self.mask_token, x)
         if self.n_storage_tokens > 0:
-            storage_tokens = self.storage_tokens.to(x.dtype)
+            storage_tokens = ops.cast_to_input(self.storage_tokens, x)
         else:
             storage_tokens = torch.empty(1, 0, cls_token.shape[-1], dtype=cls_token.dtype, device=cls_token.device)
 

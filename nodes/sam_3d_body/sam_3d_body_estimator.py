@@ -27,7 +27,8 @@ class SAM3DBodyEstimator:
         human_segmentor=None,
         fov_estimator=None,
     ):
-        self.device = next(sam_3d_body_model.parameters()).device
+        import comfy.model_management
+        self.device = comfy.model_management.get_torch_device()
         self.model, self.cfg = sam_3d_body_model, model_cfg
         self.detector = human_detector
         self.sam = human_segmentor

@@ -124,8 +124,9 @@ class PositionEmbeddingRandom(nn.Module):
         )
 
     def _pe_encoding(self, coords: torch.Tensor) -> torch.Tensor:
+        pe_matrix = ops.cast_to_input(self.positional_encoding_gaussian_matrix, coords)
         coords = 2 * coords - 1
-        coords = coords @ self.positional_encoding_gaussian_matrix
+        coords = coords @ pe_matrix
         coords = 2 * np.pi * coords
         return torch.cat([torch.sin(coords), torch.cos(coords)], dim=-1)
 
@@ -147,7 +148,7 @@ class PositionEmbeddingRandom(nn.Module):
         coords = coords_input.clone()
         coords[:, :, 0] = coords[:, :, 0] / image_size[1]
         coords[:, :, 1] = coords[:, :, 1] / image_size[0]
-        return self._pe_encoding(coords.to(self.positional_encoding_gaussian_matrix.dtype))
+        return self._pe_encoding(coords)
 
 
 # =============================================================================
@@ -227,13 +228,16 @@ class PromptEncoder(nn.Module):
         labels: torch.Tensor,
     ) -> torch.Tensor:
         assert points.min() >= 0 and points.max() <= 1
-        point_embedding = self.pe_layer._pe_encoding(points.to(self.pe_layer.positional_encoding_gaussian_matrix.dtype))
+        point_embedding = self.pe_layer._pe_encoding(points)
+        device = point_embedding.device
+        invalid_w = ops.cast_to_input(self.invalid_point_embed.weight, point_embedding)
+        not_a_point_w = ops.cast_to_input(self.not_a_point_embed.weight, point_embedding)
         point_embedding[labels == -2] = 0.0
-        point_embedding[labels == -2] += self.invalid_point_embed.weight
+        point_embedding[labels == -2] += invalid_w
         point_embedding[labels == -1] = 0.0
-        point_embedding[labels == -1] += self.not_a_point_embed.weight
+        point_embedding[labels == -1] += not_a_point_w
         for i in range(self.num_body_joints):
-            point_embedding[labels == i] += self.point_embeddings[i].weight
+            point_embedding[labels == i] += ops.cast_to_input(self.point_embeddings[i].weight, point_embedding)
         point_mask = labels > -2
         return point_embedding, point_mask
 
@@ -273,6 +277,8 @@ class PromptEncoder(nn.Module):
             coords = keypoints[:, :, :2]
             labels = keypoints[:, :, -1]
             point_embeddings, point_mask = self._embed_keypoints(coords, labels)
+            sparse_embeddings = ops.cast_to_input(sparse_embeddings, point_embeddings)
+            sparse_masks = ops.cast_to_input(sparse_masks, point_mask)
             sparse_embeddings = torch.cat([sparse_embeddings, point_embeddings], dim=1)
             sparse_masks = torch.cat([sparse_masks, point_mask], dim=1)
         return sparse_embeddings, sparse_masks

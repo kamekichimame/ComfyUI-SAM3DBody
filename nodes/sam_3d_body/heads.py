@@ -116,15 +116,16 @@ class MHRHead(nn.Module):
         )
 
         # Load MHR itself
+        # Build MHR on CPU first; build_models.py moves it to load_device after model.to(dtype=dtype).
         if MOMENTUM_ENABLED:
             self.mhr = MHR.from_files(
-                device="cpu",  # ModelPatcher handles device placement
+                device="cpu",
                 lod=1,
             )
         else:
             self.mhr = torch.jit.load(
                 mhr_model_path,
-                map_location="cpu",  # ModelPatcher handles device placement
+                map_location="cpu",
             )
 
         for param in self.mhr.parameters():
@@ -182,6 +183,19 @@ class MHRHead(nn.Module):
         scale_offsets=None,
         vertex_offsets=None,
     ):
+        self.scale_mean.data = ops.cast_to_input(self.scale_mean.data, global_trans)
+        self.scale_comps.data = ops.cast_to_input(self.scale_comps.data, global_trans)
+        self.hand_pose_mean.data = ops.cast_to_input(self.hand_pose_mean.data, global_trans)
+        self.hand_pose_comps.data = ops.cast_to_input(self.hand_pose_comps.data, global_trans)
+        self.hand_joint_idxs_left.data = self.hand_joint_idxs_left.data.to(device=global_trans.device)
+        self.hand_joint_idxs_right.data = self.hand_joint_idxs_right.data.to(device=global_trans.device)
+        self.keypoint_mapping.data = ops.cast_to_input(self.keypoint_mapping.data, global_trans)
+        self.nonhand_param_idxs.data = self.nonhand_param_idxs.data.to(device=global_trans.device)
+        if self.enable_hand_model:
+            self.local_to_world_wrist.data = ops.cast_to_input(self.local_to_world_wrist.data, global_trans)
+            self.right_wrist_coords.data = ops.cast_to_input(self.right_wrist_coords.data, global_trans)
+            self.root_coords.data = ops.cast_to_input(self.root_coords.data, global_trans)
+
         if self.enable_hand_model:
             global_rot_ori = global_rot.clone()
             global_trans_ori = global_trans.clone()
@@ -222,6 +236,11 @@ class MHRHead(nn.Module):
 
         # Cast to fp32 for MHR JIT model (sparse CUDA ops don't support bf16)
         input_dtype = shape_params.dtype
+        # Ensure MHR's internal tensors (e.g. Character.shape_vectors, base_shape)
+        # are on the same device as the runtime inputs.  ComfyUI's ModelPatcher does
+        # not move ScriptModule / pymomentum submodules, so we cast here as a
+        # safety net — this is a no-op when already on the target device.
+        self.mhr.to(device=shape_params.device)
         curr_skinned_verts, curr_skel_state = self.mhr(
             shape_params.float(), model_params.float(),
             expr_params.float() if expr_params is not None else None
